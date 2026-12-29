@@ -1,0 +1,332 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global safety net: default deny
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+    function incoming() {
+      return request.resource.data;
+    }
+    function existing() {
+      return resource.data;
+    }
+    function isSignedIn() {
+      return request.auth != null;
+    }
+    function isVerifiedEmail() {
+      return isSignedIn()
+        && request.auth.token.email is string
+        && request.auth.token.email_verified == true;
+    }
+    function userEmail() {
+      return request.auth.token.email.lower();
+    }
+    function isPrimaryAdmin() {
+      return isVerifiedEmail() && userEmail() == 'pannoandresmario@gmail.com';
+    }
+    // Bijection matching emailToUserRoleId() in src/types.ts
+    function roleDocId() {
+      return 'u_' + userEmail()
+        .replace('_', '_u_')
+        .replace('-', '_h_')
+        .replace('\\.', '_d_')
+        .replace('@', '_at_')
+        .replace('\\+', '_p_');
+    }
+    function hasRoleDoc() {
+      return isVerifiedEmail() && exists(/databases/$(database)/documents/managedUsers/$(roleDocId()));
+    }
+    function roleDocData() {
+      return get(/databases/$(database)/documents/managedUsers/$(roleDocId())).data;
+    }
+    function isActiveUser() {
+      return isPrimaryAdmin() || (isVerifiedEmail() && (!hasRoleDoc() || roleDocData().status == 'activo'));
+    }
+    function userRole() {
+      return isPrimaryAdmin()
+        ? 'admin'
+        : (hasRoleDoc() ? roleDocData().role : 'reclutador');
+    }
+    function isAdmin() {
+      return isPrimaryAdmin() || (isActiveUser() && userRole() == 'admin');
+    }
+    function isRecruiterOrAdmin() {
+      return isActiveUser() && userRole() in ['admin', 'reclutador'];
+    }
+    function canSubmitFeedback() {
+      return isActiveUser() && userRole() in ['admin', 'reclutador', 'entrevistador'];
+    }
+    function isBoundedString(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+    function isOptionalBoundedString(data, key, maxLen) {
+      return !(key in data) || (data[key] is string && data[key].size() <= maxLen);
+    }
+    function isValidEmailList(listVal, maxSize) {
+      return listVal is list
+        && listVal.size() >= 1
+        && listVal.size() <= maxSize
+        && listVal[0] is string
+        && listVal[0].size() <= 200;
+    }
+    function isMemberOfDoc(data) {
+      return isActiveUser()
+        && (data.ownerId == request.auth.uid || userEmail() in data.memberEmails);
+    }
+
+    // Connectivity sentinel
+    match /test/connection {
+      allow get: if isSignedIn();
+    }
+
+    // Private user profiles
+    match /users/{userId} {
+      allow get: if isVerifiedEmail() && isValidId(userId) && userId == request.auth.uid;
+      allow create: if isVerifiedEmail() && isValidId(userId) && userId == request.auth.uid
+        && incoming().uid == request.auth.uid
+        && isBoundedString(incoming().email, 3, 200)
+        && isBoundedString(incoming().displayName, 1, 160)
+        && incoming().createdAt is timestamp
+        && incoming().updatedAt is timestamp;
+      allow update: if isVerifiedEmail() && isValidId(userId) && userId == request.auth.uid
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt is timestamp
+        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'updatedAt']);
+    }
+
+    // Company global default settings (locations, interviewers, default stages, schedules)
+    match /companySettings/{userId} {
+      allow get: if isActiveUser() && isValidId(userId) && userId == request.auth.uid;
+      allow create, update: if isRecruiterOrAdmin() && isValidId(userId) && userId == request.auth.uid
+        && incoming().ownerId == request.auth.uid
+        && incoming().locations is list && incoming().locations.size() <= 30
+        && incoming().interviewers is list && incoming().interviewers.size() <= 40
+        && incoming().defaultStages is list && incoming().defaultStages.size() <= 20
+        && incoming().timeSlots is list && incoming().timeSlots.size() <= 30
+        && incoming().updatedAt is timestamp;
+    }
+
+    // Public active vacancy projections (NON-PII ONLY) for public job board
+    match /publicVacancies/{vacancyId} {
+      allow list: if resource.data.status == 'activa';
+      allow get: if isValidId(vacancyId) && existing().status == 'activa';
+      allow create, update: if isRecruiterOrAdmin() && isValidId(vacancyId)
+        && incoming().ownerId == request.auth.uid
+        && isBoundedString(incoming().title, 1, 140)
+        && isOptionalBoundedString(incoming(), 'department', 120)
+        && isOptionalBoundedString(incoming(), 'location', 140)
+        && isOptionalBoundedString(incoming(), 'description', 2000)
+        && isOptionalBoundedString(incoming(), 'requirements', 3000)
+        && incoming().status in ['activa', 'suspendida', 'cerrada']
+        && incoming().updatedAt is timestamp;
+      allow delete: if isRecruiterOrAdmin() && isValidId(vacancyId) && existing().ownerId == request.auth.uid;
+    }
+
+    // Public candidate applications (create allowed publicly for ACTIVE vacancies; read/update strictly owner recruiter/admin)
+    match /publicApplications/{appId} {
+      allow create: if isValidId(appId)
+        && incoming().vacancyId is string
+        && isValidId(incoming().vacancyId)
+        && exists(/databases/$(database)/documents/publicVacancies/$(incoming().vacancyId))
+        && get(/databases/$(database)/documents/publicVacancies/$(incoming().vacancyId)).data.status == 'activa'
+        && incoming().targetOwnerId == get(/databases/$(database)/documents/publicVacancies/$(incoming().vacancyId)).data.ownerId
+        && isBoundedString(incoming().firstName, 1, 100)
+        && isBoundedString(incoming().lastName, 1, 100)
+        && isOptionalBoundedString(incoming(), 'cuil', 30)
+        && isOptionalBoundedString(incoming(), 'phoneCountry', 10)
+        && isOptionalBoundedString(incoming(), 'phoneArea', 10)
+        && isOptionalBoundedString(incoming(), 'phoneNumber', 25)
+        && isBoundedString(incoming().email, 3, 200)
+        && isOptionalBoundedString(incoming(), 'cvUrl', 600)
+        && isOptionalBoundedString(incoming(), 'cvFileName', 200)
+        && isOptionalBoundedString(incoming(), 'cvFileType', 120)
+        && isOptionalBoundedString(incoming(), 'cvFileData', 550000)
+        && isOptionalBoundedString(incoming(), 'cvNotes', 5000)
+        && incoming().status == 'pendiente'
+        && incoming().createdAt is timestamp;
+      allow list: if isActiveUser() && resource.data.targetOwnerId == request.auth.uid;
+      allow get: if isActiveUser() && isValidId(appId) && existing().targetOwnerId == request.auth.uid;
+      allow update: if isRecruiterOrAdmin() && isValidId(appId) && existing().targetOwnerId == request.auth.uid
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status']);
+      allow delete: if isRecruiterOrAdmin() && isValidId(appId) && existing().targetOwnerId == request.auth.uid;
+    }
+
+    // Vacancies: all active assigned members can read; only admin/reclutador can write/delete
+    match /vacancies/{vacancyId} {
+      allow list: if isActiveUser() && userEmail() in resource.data.memberEmails;
+      allow get: if isValidId(vacancyId) && isMemberOfDoc(existing());
+      allow create: if isRecruiterOrAdmin()
+        && isValidId(vacancyId)
+        && incoming().ownerId == request.auth.uid
+        && incoming().ownerEmail == userEmail()
+        && userEmail() in incoming().memberEmails
+        && isBoundedString(incoming().title, 1, 140)
+        && incoming().status in ['activa', 'suspendida', 'cerrada', 'pausada']
+        && incoming().whatsappMode in ['wa_me', 'cloud_api']
+        && isValidEmailList(incoming().memberEmails, 25)
+        && incoming().stakeholders is list && incoming().stakeholders.size() <= 30
+        && incoming().stages is list && incoming().stages.size() >= 1 && incoming().stages.size() <= 20
+        && isOptionalBoundedString(incoming(), 'requirements', 3000)
+        && incoming().createdAt is timestamp
+        && incoming().updatedAt is timestamp;
+      allow update: if isRecruiterOrAdmin()
+        && isValidId(vacancyId)
+        && isMemberOfDoc(existing())
+        && incoming().ownerId == existing().ownerId
+        && incoming().ownerEmail == existing().ownerEmail
+        && incoming().createdAt == existing().createdAt
+        && existing().ownerEmail in incoming().memberEmails
+        && incoming().status in ['activa', 'suspendida', 'cerrada', 'pausada']
+        && incoming().updatedAt is timestamp;
+      allow delete: if isRecruiterOrAdmin() && isValidId(vacancyId) && existing().ownerId == request.auth.uid;
+    }
+
+    // Candidates: active members read; admin/reclutador full CRUD; entrevistador can only update feedback summary fields
+    match /candidates/{candidateId} {
+      allow list: if isActiveUser() && userEmail() in resource.data.memberEmails;
+      allow get: if isValidId(candidateId) && isMemberOfDoc(existing());
+      allow create: if isRecruiterOrAdmin()
+        && isValidId(candidateId)
+        && incoming().ownerId == request.auth.uid
+        && userEmail() in incoming().memberEmails
+        && isValidId(incoming().vacancyId)
+        && isBoundedString(incoming().fullName, 1, 160)
+        && incoming().status in ['nuevo', 'contactado', 'agendado', 'en_evaluacion', 'contratado', 'rechazado']
+        && isOptionalBoundedString(incoming(), 'cvFileData', 550000)
+        && incoming().createdAt is timestamp
+        && incoming().updatedAt is timestamp;
+      allow update: if isValidId(candidateId)
+        && isMemberOfDoc(existing())
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt is timestamp
+        && (
+          (isRecruiterOrAdmin()
+            && incoming().status in ['nuevo', 'contactado', 'agendado', 'en_evaluacion', 'contratado', 'rechazado']
+            && isOptionalBoundedString(incoming(), 'cvFileData', 550000))
+          ||
+          (canSubmitFeedback()
+            && incoming().diff(existing()).affectedKeys().hasOnly(['ratingCount', 'ratingAvg', 'strengthsSummary', 'updatedAt']))
+        );
+      allow delete: if isRecruiterOrAdmin() && isValidId(candidateId) && existing().ownerId == request.auth.uid;
+
+      match /communications/{commId} {
+        allow list: if isActiveUser()
+          && isValidId(candidateId)
+          && exists(/databases/$(database)/documents/candidates/$(candidateId))
+          && isMemberOfDoc(get(/databases/$(database)/documents/candidates/$(candidateId)).data);
+        allow create: if isRecruiterOrAdmin()
+          && isValidId(candidateId)
+          && isValidId(commId)
+          && incoming().ownerId == request.auth.uid
+          && incoming().createdAt is timestamp
+          && exists(/databases/$(database)/documents/candidates/$(candidateId))
+          && isMemberOfDoc(get(/databases/$(database)/documents/candidates/$(candidateId)).data);
+      }
+
+      match /feedback/{feedbackId} {
+        allow list: if isActiveUser()
+          && isValidId(candidateId)
+          && exists(/databases/$(database)/documents/candidates/$(candidateId))
+          && isMemberOfDoc(get(/databases/$(database)/documents/candidates/$(candidateId)).data);
+        allow create: if canSubmitFeedback()
+          && isValidId(candidateId)
+          && isValidId(feedbackId)
+          && incoming().ownerId == request.auth.uid
+          && incoming().rating is number && incoming().rating >= 1 && incoming().rating <= 5
+          && incoming().createdAt is timestamp
+          && exists(/databases/$(database)/documents/candidates/$(candidateId))
+          && isMemberOfDoc(get(/databases/$(database)/documents/candidates/$(candidateId)).data);
+      }
+    }
+
+    // Company Reference Directory: active members read; admin/reclutador write/delete
+    match /referenceCompanies/{companyId} {
+      allow list: if isActiveUser() && userEmail() in resource.data.memberEmails;
+      allow get: if isValidId(companyId) && isMemberOfDoc(existing());
+      allow create: if isRecruiterOrAdmin()
+        && isValidId(companyId)
+        && incoming().ownerId == request.auth.uid
+        && userEmail() in incoming().memberEmails
+        && isBoundedString(incoming().name, 1, 160)
+        && incoming().contacts is list && incoming().contacts.size() <= 30
+        && incoming().createdAt is timestamp
+        && incoming().updatedAt is timestamp;
+      allow update: if isRecruiterOrAdmin()
+        && isValidId(companyId)
+        && isMemberOfDoc(existing())
+        && incoming().ownerId == existing().ownerId
+        && isBoundedString(incoming().name, 1, 160)
+        && incoming().contacts is list && incoming().contacts.size() <= 30
+        && incoming().updatedAt is timestamp;
+      allow delete: if isRecruiterOrAdmin() && isValidId(companyId) && existing().ownerId == request.auth.uid;
+    }
+
+    // Message templates: active members read; admin/reclutador write/delete
+    match /templates/{templateId} {
+      allow list: if isActiveUser() && userEmail() in resource.data.memberEmails;
+      allow get: if isValidId(templateId) && isMemberOfDoc(existing());
+      allow create: if isRecruiterOrAdmin()
+        && isValidId(templateId)
+        && incoming().ownerId == request.auth.uid
+        && userEmail() in incoming().memberEmails
+        && incoming().scope in ['general', 'vacancy']
+        && isBoundedString(incoming().name, 1, 140)
+        && isBoundedString(incoming().body, 1, 4500)
+        && incoming().createdAt is timestamp
+        && incoming().updatedAt is timestamp;
+      allow update: if isRecruiterOrAdmin()
+        && isValidId(templateId)
+        && isMemberOfDoc(existing())
+        && incoming().ownerId == existing().ownerId
+        && incoming().updatedAt is timestamp;
+      allow delete: if isRecruiterOrAdmin() && isValidId(templateId) && existing().ownerId == request.auth.uid;
+    }
+
+    // Admin-managed authorized users directory (primary admin + active secondary admins)
+    match /managedUsers/{managedUserId} {
+      allow list: if isAdmin() || (isVerifiedEmail() && resource.data.email == userEmail());
+      allow get: if isValidId(managedUserId) && (
+        isAdmin()
+        || (isVerifiedEmail() && (managedUserId == roleDocId() || (resource != null && resource.data.email == userEmail())))
+      );
+      allow create: if isAdmin()
+        && isValidId(managedUserId)
+        && isBoundedString(incoming().displayName, 1, 140)
+        && isBoundedString(incoming().email, 3, 200)
+        && incoming().email == incoming().email.lower()
+        && (isPrimaryAdmin() || incoming().email != 'pannoandresmario@gmail.com')
+        && incoming().role in ['admin', 'reclutador', 'entrevistador', 'lector']
+        && incoming().status in ['activo', 'suspendido']
+        && isOptionalBoundedString(incoming(), 'notes', 500)
+        && incoming().createdByEmail == userEmail()
+        && incoming().createdAt is timestamp
+        && incoming().updatedAt is timestamp;
+      allow update: if isAdmin()
+        && isValidId(managedUserId)
+        && isBoundedString(incoming().displayName, 1, 140)
+        && isBoundedString(incoming().email, 3, 200)
+        && incoming().email == incoming().email.lower()
+        && incoming().role in ['admin', 'reclutador', 'entrevistador', 'lector']
+        && incoming().status in ['activo', 'suspendido']
+        && isOptionalBoundedString(incoming(), 'notes', 500)
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt is timestamp
+        && (
+          existing().email != 'pannoandresmario@gmail.com'
+          || (incoming().role == 'admin' && incoming().status == 'activo' && incoming().email == existing().email)
+        );
+      allow delete: if isAdmin()
+        && isValidId(managedUserId)
+        && existing().email != 'pannoandresmario@gmail.com';
+    }
+  }
+}

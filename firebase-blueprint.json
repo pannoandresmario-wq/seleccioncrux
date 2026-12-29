@@ -1,0 +1,103 @@
+{
+  "entities": {
+    "CompanySettings": {
+      "title": "CompanySettings",
+      "description": "Valores generales predeterminados compartidos por todas las vacantes de la empresa.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string" },
+        "locations": { "type": "array" },
+        "interviewers": { "type": "array" },
+        "defaultStages": { "type": "array" },
+        "timeSlots": { "type": "array" },
+        "updatedAt": { "type": "string" }
+      },
+      "required": ["ownerId", "locations", "interviewers", "defaultStages", "timeSlots", "updatedAt"]
+    },
+    "PublicVacancy": {
+      "title": "PublicVacancy",
+      "description": "Proyección pública sin PII de vacantes activas para postulación directa.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string" },
+        "title": { "type": "string" },
+        "department": { "type": "string" },
+        "location": { "type": "string" },
+        "description": { "type": "string" },
+        "requirements": { "type": "string" },
+        "status": { "type": "string", "enum": ["activa", "suspendida", "cerrada"] },
+        "updatedAt": { "type": "string" }
+      },
+      "required": ["ownerId", "title", "status", "updatedAt"]
+    },
+    "PublicApplication": {
+      "title": "PublicApplication",
+      "description": "Postulación enviada desde la portada pública por un candidato.",
+      "type": "object",
+      "properties": {
+        "vacancyId": { "type": "string" },
+        "targetOwnerId": { "type": "string" },
+        "firstName": { "type": "string" },
+        "lastName": { "type": "string" },
+        "cuil": { "type": "string" },
+        "phoneCountry": { "type": "string" },
+        "phoneArea": { "type": "string" },
+        "phoneNumber": { "type": "string" },
+        "email": { "type": "string" },
+        "cvUrl": { "type": "string" },
+        "cvFileName": { "type": "string" },
+        "cvFileType": { "type": "string" },
+        "cvFileData": { "type": "string" },
+        "cvNotes": { "type": "string" },
+        "status": { "type": "string", "enum": ["pendiente", "incorporado"] },
+        "createdAt": { "type": "string" }
+      },
+      "required": ["vacancyId", "targetOwnerId", "firstName", "lastName", "email", "status", "createdAt"]
+    },
+    "ReferenceCompany": {
+      "title": "ReferenceCompany",
+      "description": "Directorio de empresas con múltiples contactos de referencias laborales y soporte de unificación.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string" },
+        "memberEmails": { "type": "array" },
+        "name": { "type": "string" },
+        "aliases": { "type": "array" },
+        "contacts": { "type": "array" },
+        "isDemo": { "type": "boolean" },
+        "createdAt": { "type": "string" },
+        "updatedAt": { "type": "string" }
+      },
+      "required": ["ownerId", "memberEmails", "name", "contacts", "createdAt", "updatedAt"]
+    },
+    "ManagedUser": {
+      "title": "ManagedUser",
+      "description": "Directorio de usuarios autorizados, roles y estados administrado exclusivamente por el administrador.",
+      "type": "object",
+      "properties": {
+        "displayName": { "type": "string" },
+        "email": { "type": "string" },
+        "role": { "type": "string", "enum": ["admin", "reclutador", "entrevistador", "lector"] },
+        "status": { "type": "string", "enum": ["activo", "suspendido"] },
+        "notes": { "type": "string" },
+        "createdByEmail": { "type": "string" },
+        "createdAt": { "type": "string" },
+        "updatedAt": { "type": "string" }
+      },
+      "required": ["displayName", "email", "role", "status", "createdByEmail", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": { "schema": "UserProfile", "description": "Perfil privado del reclutador." },
+    "/companySettings/{userId}": { "schema": "CompanySettings", "description": "Valores globales de empresa." },
+    "/publicVacancies/{vacancyId}": { "schema": "PublicVacancy", "description": "Vacantes públicas activas." },
+    "/publicApplications/{appId}": { "schema": "PublicApplication", "description": "Postulaciones recibidas desde portada." },
+    "/vacancies/{vacancyId}": { "schema": "Vacancy", "description": "Vacantes internas con requisitos, etapas y roles." },
+    "/candidates/{candidateId}": { "schema": "Candidate", "description": "Base de talentos y pipeline con fit IA y referencias." },
+    "/candidates/{candidateId}/communications/{commId}": { "schema": "CommunicationLog", "description": "Historial de envíos." },
+    "/candidates/{candidateId}/feedback/{feedbackId}": { "schema": "CandidateFeedback", "description": "Feedback de entrevistadores." },
+    "/referenceCompanies/{companyId}": { "schema": "ReferenceCompany", "description": "Directorio unificable de empresas de referencia." },
+    "/templates/{templateId}": { "schema": "MessageTemplate", "description": "Plantillas generales, por vacante y de referencias." },
+    "/managedUsers/{managedUserId}": { "schema": "ManagedUser", "description": "Usuarios autorizados administrados por el administrador principal." }
+  }
+}

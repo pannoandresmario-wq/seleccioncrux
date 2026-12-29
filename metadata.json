@@ -1,0 +1,6 @@
+{
+  "name": "SeleccionCrux",
+  "description": "Plataforma de automatización de reclutamiento y comunicación colaborativa con WhatsApp, Gmail, Google Calendar, etapas configurables por vacante, feedback de entrevistadores y métricas en tiempo real.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
